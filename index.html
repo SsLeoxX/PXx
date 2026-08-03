@@ -4,10 +4,6 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Battleship 33x33 - Fullscreen Photon Multiplayer</title>
-
-    <!-- UGRAĐENI PHOTON SDK (Ne ovisi o vanjskim CDN-ovima) -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/photon/4.0.0.0/Photon-Javascript_SDK.min.js"></script>
-
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
@@ -154,309 +150,386 @@
 </div>
 
 <script>
-    // =========================================================================
-    // VAŽNO: OVDJE UNESITE SVOJ PHOTON APP ID S PHOTON NADZORNE PLOČE
-    // =========================================================================
-    const PHOTON_APP_ID = "7587f7e7-b66a-4ab3-a48f-08592cfc81f7"; 
-    // =========================================================================
+/*
+  Robust Photon SDK loader and app init.
+  - Tries known CDN locations (pinned version)
+  - If SDK loads, starts the game client
+  - If not, shows clear status message
+*/
 
-    const GRID_SIZE = 33;
-    let CELL_SIZE = 20;
+// ------------------------------------------------------------------------
+// ZAMIJENI OVAJ APP ID SVOJIM PHOTON REALTIME APP ID-om:
+const PHOTON_APP_ID = "7587f7e7-b66a-4ab3-a48f-08592cfc81f7";
+// ------------------------------------------------------------------------
 
-    const canvas = document.getElementById('board');
-    const ctx = canvas.getContext('2d');
-    const statusBar = document.getElementById('status-bar');
+// CDN URLs (pinned version) - jsDelivr then unpkg as fallback
+const PHOTON_CDNS = [
+  'https://cdn.jsdelivr.net/npm/photon-javascript-sdk@4.1.1/lib/Photon-Javascript_SDK.min.js',
+  'https://unpkg.com/photon-javascript-sdk@4.1.1/lib/Photon-Javascript_SDK.min.js'
+];
 
-    let myTurn = false;
-    let actorNr = null;
-    let client = null;
+function loadScript(url) {
+    return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = url;
+        s.async = true;
+        s.onload = () => resolve(url);
+        s.onerror = () => reject(url);
+        document.head.appendChild(s);
+    });
+}
 
-    let grid = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(0));
-    let myTraps = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(false));
+async function ensurePhoton() {
+    if (window.Photon) return true;
+    for (const url of PHOTON_CDNS) {
+        try {
+            await loadScript(url);
+            if (window.Photon) {
+                console.log('Photon SDK učitan s:', url);
+                return true;
+            }
+        } catch (e) {
+            console.warn('Neuspjelo učitavanje Photon SDK s:', url);
+        }
+    }
+    return !!window.Photon;
+}
 
-    let boosters = {
-        1: { charge: 0, max: 100, count: 0, dir: 'H' },
-        2: { charge: 0, max: 100, count: 0 },
-        3: { charge: 0, max: 100, count: 0 },
-        4: { charge: 0, max: 250, count: 0 }
-    };
+// ----------------------- UI / Game code (original + small wiring) -----------------------
+const GRID_SIZE = 33;
+let CELL_SIZE = 20;
 
-    let activeBooster = null;
-    let hoverPos = null;
+const canvas = document.getElementById('board');
+const ctx = canvas.getContext('2d');
+const statusBar = document.getElementById('status-bar');
 
-    function resizeCanvas() {
-        let maxDim = Math.min(window.innerWidth - 380, window.innerHeight - 80);
-        CELL_SIZE = Math.floor(maxDim / GRID_SIZE);
-        canvas.width = CELL_SIZE * GRID_SIZE;
-        canvas.height = CELL_SIZE * GRID_SIZE;
+let myTurn = false;
+let actorNr = null;
+let client = null;
+
+let grid = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(0));
+let myTraps = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(false));
+
+let boosters = {
+    1: { charge: 0, max: 100, count: 0, dir: 'H' },
+    2: { charge: 0, max: 100, count: 0 },
+    3: { charge: 0, max: 100, count: 0 },
+    4: { charge: 0, max: 250, count: 0 }
+};
+
+let activeBooster = null;
+let hoverPos = null;
+
+function resizeCanvas() {
+    let maxDim = Math.min(window.innerWidth - 380, window.innerHeight - 80);
+    CELL_SIZE = Math.max(4, Math.floor(maxDim / GRID_SIZE)); // avoid zero
+    canvas.width = CELL_SIZE * GRID_SIZE;
+    canvas.height = CELL_SIZE * GRID_SIZE;
+    drawBoard();
+}
+window.addEventListener('resize', resizeCanvas);
+
+function log(msg) {
+    let l = document.getElementById('log');
+    l.innerHTML += msg + "<br>";
+    l.scrollTop = l.scrollHeight;
+}
+
+function updateTurnUI() {
+    if (myTurn) {
+        statusBar.innerText = "VAŠ JE POTEZ (Pucajte ili iskoristite booster)";
+        statusBar.style.color = "#00f0ff";
+    } else {
+        statusBar.innerText = "PROTIVNIK JE NA POTEZU...";
+        statusBar.style.color = "#ff0055";
+    }
+}
+
+function drawBoard() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    for (let r = 0; r < GRID_SIZE; r++) {
+        for (let c = 0; c < GRID_SIZE; c++) {
+            let x = c * CELL_SIZE;
+            let y = r * CELL_SIZE;
+
+            ctx.fillStyle = (r + c) % 2 === 0 ? '#080d1a' : '#0a1021';
+            ctx.fillRect(x, y, CELL_SIZE, CELL_SIZE);
+
+            let cellVal = grid[r][c];
+            if (cellVal === 'X') {
+                ctx.strokeStyle = '#00f0ff';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(x + 3, y + 3); ctx.lineTo(x + CELL_SIZE - 3, y + CELL_SIZE - 3);
+                ctx.moveTo(x + CELL_SIZE - 3, y + 3); ctx.lineTo(x + 3, y + CELL_SIZE - 3);
+                ctx.stroke();
+            } else if (cellVal === 'O') {
+                ctx.strokeStyle = '#ef4444';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(x + CELL_SIZE/2, y + CELL_SIZE/2, Math.max(2, CELL_SIZE/2 - 3), 0, Math.PI * 2);
+                ctx.stroke();
+            }
+
+            ctx.strokeStyle = '#141c2e';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x, y, CELL_SIZE, CELL_SIZE);
+        }
+    }
+
+    if (hoverPos && activeBooster && myTurn) {
+        drawPreview(hoverPos.r, hoverPos.c);
+    }
+}
+
+function drawPreview(r, c) {
+    ctx.fillStyle = 'rgba(0, 240, 255, 0.35)';
+    let targets = getBoosterTargets(activeBooster, r, c);
+    targets.forEach(p => {
+        if (p.r >= 0 && p.r < GRID_SIZE && p.c >= 0 && p.c < GRID_SIZE) {
+            ctx.fillRect(p.c * CELL_SIZE, p.r * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+        }
+    });
+}
+
+function getBoosterTargets(bType, r, c) {
+    let targets = [];
+    if (bType === 1) {
+        let dir = boosters[1].dir;
+        for(let i = -2; i <= 2; i++) {
+            if(dir === 'H') targets.push({r: r, c: c + i});
+            if(dir === 'V') targets.push({r: r + i, c: c});
+        }
+    } else if (bType === 3) {
+        for(let dr = -1; dr <= 1; dr++) {
+            for(let dc = -1; dc <= 1; dc++) {
+                targets.push({r: r + dr, c: c + dc});
+            }
+        }
+    } else {
+        targets.push({r: r, c: c});
+    }
+    return targets;
+}
+
+function checkLoot() {
+    let roll = Math.random() * 100;
+    if (roll < 12) addBoosterCharge(1, Math.floor(Math.random() * 30) + 10);
+    else if (roll < 20) addBoosterCharge(2, Math.floor(Math.random() * 25) + 10);
+    else if (roll < 24) addBoosterCharge(3, Math.floor(Math.random() * 20) + 10);
+    else if (roll < 25.5) addBoosterCharge(4, Math.floor(Math.random() * 15) + 5);
+
+    let passB = Math.floor(Math.random() * 4) + 1;
+    addBoosterCharge(passB, Math.floor(Math.random() * 11) + 3);
+}
+
+function addBoosterCharge(id, amount) {
+    let b = boosters[id];
+    b.charge += amount;
+    if (b.charge >= b.max) {
+        b.count += Math.floor(b.charge / b.max);
+        b.charge = b.charge % b.max;
+        log(`ZARAĐEN BOOSTER #${id}!`);
+    }
+    updateUI();
+}
+
+canvas.addEventListener('click', (e) => {
+    if (!myTurn || !client) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const c = Math.floor((e.clientX - rect.left) / CELL_SIZE);
+    const r = Math.floor((e.clientY - rect.top) / CELL_SIZE);
+
+    let targets = [];
+
+    if (activeBooster === 2) {
+        myTraps[r][c] = true;
+        boosters[2].count--;
+        log(`Zamka postavljena na (${r}, ${c})`);
+        activeBooster = null;
         drawBoard();
-    }
-    window.addEventListener('resize', resizeCanvas);
-
-    function log(msg) {
-        let l = document.getElementById('log');
-        l.innerHTML += msg + "<br>";
-        l.scrollTop = l.scrollHeight;
-    }
-
-    function updateTurnUI() {
-        if (myTurn) {
-            statusBar.innerText = "VAŠ JE POTEZ (Pucajte ili iskoristite booster)";
-            statusBar.style.color = "#00f0ff";
-        } else {
-            statusBar.innerText = "PROTIVNIK JE NA POTEZU...";
-            statusBar.style.color = "#ff0055";
-        }
-    }
-
-    function drawBoard() {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-        for (let r = 0; r < GRID_SIZE; r++) {
-            for (let c = 0; c < GRID_SIZE; c++) {
-                let x = c * CELL_SIZE;
-                let y = r * CELL_SIZE;
-
-                ctx.fillStyle = (r + c) % 2 === 0 ? '#080d1a' : '#0a1021';
-                ctx.fillRect(x, y, CELL_SIZE, CELL_SIZE);
-
-                let cellVal = grid[r][c];
-                if (cellVal === 'X') {
-                    ctx.strokeStyle = '#00f0ff';
-                    ctx.lineWidth = 2;
-                    ctx.beginPath();
-                    ctx.moveTo(x + 3, y + 3); ctx.lineTo(x + CELL_SIZE - 3, y + CELL_SIZE - 3);
-                    ctx.moveTo(x + CELL_SIZE - 3, y + 3); ctx.lineTo(x + 3, y + CELL_SIZE - 3);
-                    ctx.stroke();
-                } else if (cellVal === 'O') {
-                    ctx.strokeStyle = '#ef4444';
-                    ctx.lineWidth = 2;
-                    ctx.beginPath();
-                    ctx.arc(x + CELL_SIZE/2, y + CELL_SIZE/2, CELL_SIZE/2 - 3, 0, Math.PI * 2);
-                    ctx.stroke();
-                }
-
-                ctx.strokeStyle = '#141c2e';
-                ctx.lineWidth = 1;
-                ctx.strokeRect(x, y, CELL_SIZE, CELL_SIZE);
-            }
-        }
-
-        if (hoverPos && activeBooster && myTurn) {
-            drawPreview(hoverPos.r, hoverPos.c);
-        }
-    }
-
-    function drawPreview(r, c) {
-        ctx.fillStyle = 'rgba(0, 240, 255, 0.35)';
-        let targets = getBoosterTargets(activeBooster, r, c);
-        targets.forEach(p => {
-            if (p.r >= 0 && p.r < GRID_SIZE && p.c >= 0 && p.c < GRID_SIZE) {
-                ctx.fillRect(p.c * CELL_SIZE, p.r * CELL_SIZE, CELL_SIZE, CELL_SIZE);
-            }
-        });
-    }
-
-    function getBoosterTargets(bType, r, c) {
-        let targets = [];
-        if (bType === 1) {
-            let dir = boosters[1].dir;
-            for(let i = -2; i <= 2; i++) {
-                if(dir === 'H') targets.push({r: r, c: c + i});
-                if(dir === 'V') targets.push({r: r + i, c: c});
-            }
-        } else if (bType === 3) {
-            for(let dr = -1; dr <= 1; dr++) {
-                for(let dc = -1; dc <= 1; dc++) {
-                    targets.push({r: r + dr, c: c + dc});
-                }
-            }
-        } else {
-            targets.push({r: r, c: c});
-        }
-        return targets;
-    }
-
-    function checkLoot() {
-        let roll = Math.random() * 100;
-        if (roll < 12) addBoosterCharge(1, Math.floor(Math.random() * 30) + 10);
-        else if (roll < 20) addBoosterCharge(2, Math.floor(Math.random() * 25) + 10);
-        else if (roll < 24) addBoosterCharge(3, Math.floor(Math.random() * 20) + 10);
-        else if (roll < 25.5) addBoosterCharge(4, Math.floor(Math.random() * 15) + 5);
-
-        let passB = Math.floor(Math.random() * 4) + 1;
-        addBoosterCharge(passB, Math.floor(Math.random() * 11) + 3);
-    }
-
-    function addBoosterCharge(id, amount) {
-        let b = boosters[id];
-        b.charge += amount;
-        if (b.charge >= b.max) {
-            b.count += Math.floor(b.charge / b.max);
-            b.charge = b.charge % b.max;
-            log(`ZARAĐEN BOOSTER #${id}!`);
-        }
         updateUI();
+        return;
     }
 
-    canvas.addEventListener('click', (e) => {
-        if (!myTurn || !client) return;
+    if (activeBooster) {
+        targets = getBoosterTargets(activeBooster, r, c);
+        boosters[activeBooster].count--;
+        activeBooster = null;
+        document.getElementById('btn-rot').style.display = 'none';
+    } else {
+        targets = [{r, c}];
+    }
 
-        const rect = canvas.getBoundingClientRect();
-        const c = Math.floor((e.clientX - rect.left) / CELL_SIZE);
-        const r = Math.floor((e.clientY - rect.top) / CELL_SIZE);
-
-        let targets = [];
-
-        if (activeBooster === 2) {
-            myTraps[r][c] = true;
-            boosters[2].count--;
-            log(`Zamka postavljena na (${r}, ${c})`);
-            activeBooster = null;
-            drawBoard();
-            updateUI();
-            return;
+    targets.forEach(p => {
+        if (p.r >= 0 && p.r < GRID_SIZE && p.c >= 0 && p.c < GRID_SIZE) {
+            if (grid[p.r][p.c] === 0) grid[p.r][p.c] = 'X';
         }
-
-        if (activeBooster) {
-            targets = getBoosterTargets(activeBooster, r, c);
-            boosters[activeBooster].count--;
-            activeBooster = null;
-            document.getElementById('btn-rot').style.display = 'none';
-        } else {
-            targets = [{r, c}];
-        }
-
-        targets.forEach(p => {
-            if (p.r >= 0 && p.r < GRID_SIZE && p.c >= 0 && p.c < GRID_SIZE) {
-                if (grid[p.r][p.c] === 0) grid[p.r][p.c] = 'X';
-            }
-        });
-
-        checkLoot();
-        drawBoard();
-
-        client.raiseEvent(1, { targets: targets });
-
-        myTurn = false;
-        updateTurnUI();
     });
 
-    canvas.addEventListener('mousemove', (e) => {
-        const rect = canvas.getBoundingClientRect();
-        const c = Math.floor((e.clientX - rect.left) / CELL_SIZE);
-        const r = Math.floor((e.clientY - rect.top) / CELL_SIZE);
-        hoverPos = { r, c };
-        drawBoard();
-    });
+    checkLoot();
+    drawBoard();
 
-    function selectBooster(id) {
-        if (boosters[id].count > 0 && myTurn) {
-            activeBooster = id;
-            if(id === 1) document.getElementById('btn-rot').style.display = 'block';
+    try {
+        if (client && typeof client.raiseEvent === 'function') {
+            client.raiseEvent(1, { targets: targets });
+        } else {
+            console.warn('Photon client nije spreman za raiseEvent');
         }
+    } catch (err) {
+        console.error('Greška pri slanju događaja:', err);
     }
 
-    function rotateB1() {
-        boosters[1].dir = boosters[1].dir === 'H' ? 'V' : 'H';
-        document.getElementById('rot-val').innerText = boosters[1].dir;
-        drawBoard();
+    myTurn = false;
+    updateTurnUI();
+});
+
+canvas.addEventListener('mousemove', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const c = Math.floor((e.clientX - rect.left) / CELL_SIZE);
+    const r = Math.floor((e.clientY - rect.top) / CELL_SIZE);
+    hoverPos = { r, c };
+    drawBoard();
+});
+
+function selectBooster(id) {
+    if (boosters[id].count > 0 && myTurn) {
+        activeBooster = id;
+        if(id === 1) document.getElementById('btn-rot').style.display = 'block';
+    }
+}
+
+function rotateB1() {
+    boosters[1].dir = boosters[1].dir === 'H' ? 'V' : 'H';
+    document.getElementById('rot-val').innerText = boosters[1].dir;
+    drawBoard();
+}
+
+function updateUI() {
+    for (let i = 1; i <= 4; i++) {
+        let b = boosters[i];
+        let percent = Math.min(100, Math.floor((b.charge / b.max) * 100));
+        document.getElementById(`bar-b${i}`).style.width = `${percent}%`;
+        document.getElementById(`cnt-b${i}`).innerText = `x${b.count}`;
+        document.getElementById(`btn-b${i}`).disabled = (b.count === 0 || !myTurn);
+    }
+}
+
+// ----------------------- Photon client init (kept logic from original) -----------------------
+function startPhotonClient() {
+    if (typeof Photon === "undefined") {
+        statusBar.innerText = "Greška: Photon biblioteka nije učitana. Provjerite vezu.";
+        statusBar.style.color = "#ef4444";
+        return;
     }
 
-    function updateUI() {
-        for (let i = 1; i <= 4; i++) {
-            let b = boosters[i];
-            let percent = Math.min(100, Math.floor((b.charge / b.max) * 100));
-            document.getElementById(`bar-b${i}`).style.width = `${percent}%`;
-            document.getElementById(`cnt-b${i}`).innerText = `x${b.count}`;
-            document.getElementById(`btn-b${i}`).disabled = (b.count === 0 || !myTurn);
-        }
-    }
+    statusBar.innerText = "Spajanje na Photon server...";
 
-    window.onload = function() {
-        resizeCanvas();
-        updateUI();
-
-        if (typeof Photon === "undefined") {
-            statusBar.innerText = "Učitavanje Photona nije uspjelo. Osvježite stranicu.";
-            statusBar.style.color = "#ef4444";
-            return;
+    class GameClient extends Photon.LoadBalancing.LoadBalancingClient {
+        constructor() {
+            super(Photon.ConnectionProtocol.Wss, PHOTON_APP_ID, "1.0");
         }
 
-        statusBar.innerText = "Spajanje na Photon poslužitelj...";
-
-        class GameClient extends Photon.LoadBalancing.LoadBalancingClient {
-            constructor() {
-                super(Photon.ConnectionProtocol.Wss, PHOTON_APP_ID, "1.0");
+        onStateChange(state) {
+            if (state === Photon.LoadBalancing.LoadBalancingClient.State.JoinedLobby) {
+                log("Spojen na lobby. Tražim sobu...");
+                this.joinOrCreateRoom("Brodovi33x33_Soba");
             }
+        }
 
-            onStateChange(state) {
-                if (state === Photon.LoadBalancing.LoadBalancingClient.State.JoinedLobby) {
-                    log("Spojen na lobby. Tražim sobu...");
-                    this.joinOrCreateRoom("Brodovi33x33_Soba");
-                }
+        onJoinedRoom() {
+            log("Ušao u sobu: Brodovi33x33_Soba");
+            const myActorObj = this.myActor();
+            actorNr = myActorObj ? myActorObj.actorNr : null;
+            if (this.myRoomActorCount() === 2) {
+                statusBar.innerText = "Igrač 2 spojen! Igra počinje.";
+                myTurn = (actorNr === 1);
+                updateTurnUI();
+            } else {
+                statusBar.innerText = "Čekam drugog igrača...";
             }
+        }
 
-            onJoinedRoom() {
-                log("Ušao u sobu: Brodovi33x33_Soba");
-                actorNr = this.myActor().actorNr;
-                if (this.myRoomActorCount() === 2) {
-                    statusBar.innerText = "Igrač 2 spojen! Igra počinje.";
-                    myTurn = (actorNr === 1);
-                    updateTurnUI();
-                } else {
-                    statusBar.innerText = "Čekam drugog igrača...";
-                }
+        onActorJoin() {
+            if (this.myRoomActorCount() === 2) {
+                statusBar.innerText = "Igrač spojen! Vaš je potez.";
+                myTurn = (actorNr === 1);
+                updateTurnUI();
             }
+        }
 
-            onActorJoin() {
-                if (this.myRoomActorCount() === 2) {
-                    statusBar.innerText = "Igrač spojen! Vaš je potez.";
-                    myTurn = (actorNr === 1);
-                    updateTurnUI();
-                }
-            }
+        onEvent(code, content, senderActorNr) {
+            // ignoriraj vlastite događaje
+            if (senderActorNr === actorNr) return;
 
-            onEvent(code, content, senderActorNr) {
-                if (senderActorNr === actorNr) return;
+            if (code === 1) {
+                let targets = content.targets;
+                let hitTrap = false;
 
-                if (code === 1) {
-                    let targets = content.targets;
-                    let hitTrap = false;
+                targets.forEach(p => {
+                    if (grid[p.r][p.c] === 0) grid[p.r][p.c] = 'O';
+                    if (myTraps[p.r][p.c]) {
+                        hitTrap = true;
+                        myTraps[p.r][p.c] = false;
+                    }
+                });
 
-                    targets.forEach(p => {
-                        if (grid[p.r][p.c] === 0) grid[p.r][p.c] = 'O';
-                        if (myTraps[p.r][p.c]) {
-                            hitTrap = true;
-                            myTraps[p.r][p.c] = false;
-                        }
-                    });
-
-                    if (hitTrap) {
-                        log("Protivnik je stao na vašu FREEZE ZAMKU!");
+                if (hitTrap) {
+                    log("Protivnik je stao na vašu FREEZE ZAMKU!");
+                    try {
                         client.raiseEvent(2, { frozenActor: senderActorNr });
-                    }
-
-                    myTurn = true;
-                    updateTurnUI();
-                    drawBoard();
-                } else if (code === 2) {
-                    if (content.frozenActor === actorNr) {
-                        log("ZAMRZNUTI STE! GUBITE POTEZ.");
-                        myTurn = false;
-                        client.raiseEvent(3, {});
-                    }
-                } else if (code === 3) {
-                    log("Protivnik je zamrznut. Imate DODATNI POTEZ!");
-                    myTurn = true;
-                    updateTurnUI();
+                    } catch (e) { console.warn('raiseEvent(2) failed', e); }
                 }
+
+                myTurn = true;
+                updateTurnUI();
+                drawBoard();
+            } else if (code === 2) {
+                if (content.frozenActor === actorNr) {
+                    log("ZAMRZNUTI STE! GUBITE POTEZ.");
+                    myTurn = false;
+                    try {
+                        client.raiseEvent(3, {});
+                    } catch (e) { console.warn('raiseEvent(3) failed', e); }
+                }
+            } else if (code === 3) {
+                log("Protivnik je zamrznut. Imate DODATNI POTEZ!");
+                myTurn = true;
+                updateTurnUI();
             }
         }
+    }
 
-        client = new GameClient();
+    client = new GameClient();
+    try {
         client.connectToRegionMaster("eu");
-    };
+    } catch (err) {
+        console.error('Pogreška pri spajanju na Photon region:', err);
+        statusBar.innerText = 'Greška pri spajanju na Photon.';
+        statusBar.style.color = '#ef4444';
+    }
+}
+
+// ----------------------- DOM ready: prepare UI, then load Photon -----------------------
+document.addEventListener('DOMContentLoaded', async () => {
+    resizeCanvas();
+    updateUI();
+
+    // pokušaj učitati Photon SDK
+    statusBar.innerText = 'Učitavam Photon SDK...';
+    const ok = await ensurePhoton();
+    if (!ok) {
+        statusBar.innerText = "Greška: Photon SDK nije učitan s CDN-ova. Provjerite mrežu ili konzolu.";
+        statusBar.style.color = "#ef4444";
+        console.error('Photon SDK nije učitan. Pokušajte otvoriti Network i provjeriti pristup:', PHOTON_CDNS);
+        return;
+    }
+
+    // SDK učitan -> pokreni inicijalizaciju Photona i igre
+    startPhotonClient();
+});
 </script>
 </body>
 </html>

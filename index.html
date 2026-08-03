@@ -4,9 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Battleship 33x33 - Fullscreen Photon Multiplayer</title>
-  <script src="
-https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_SDK.min.js
-"></script>
+    <!-- Sigurno učitavanje Photon SDK-a -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/photon/4.1.0/Photon-Javascript_SDK.min.js"></script>
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
@@ -118,7 +117,7 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
 <body>
 
 <div id="game-area">
-    <div id="status-bar">Spajanje na Photon poslužitelj...</div>
+    <div id="status-bar">Inicijalizacija klijenta...</div>
     <canvas id="board"></canvas>
 </div>
 
@@ -130,7 +129,7 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
         <div class="booster-title"><span>1. Linijski Scan (5x)</span> <span id="cnt-b1">x0</span></div>
         <div class="bar-container"><div id="bar-b1" class="bar-fill"></div></div>
         <button id="btn-b1" onclick="selectBooster(1)" disabled>Aktiviraj Scan</button>
-        <button id="btn-rot" onclick="rotateB1()" style="display:none; margin-top:4px; background:#f59e0b;">Smer: <span id="rot-val">H</span></button>
+        <button id="btn-rot" onclick="rotateB1()" style="display:none; margin-top:4px; background:#f59e0b;">Smjer: <span id="rot-val">H</span></button>
     </div>
 
     <div class="card">
@@ -153,9 +152,13 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
 </div>
 
 <script>
-    const PHOTON_APP_ID = "7587f7e7-b66a-4ab3-a48f-08592cfc81f7"; // Unesite svoj Photon App ID
+    // ------------------------------------------------------------------------
+    // ZAMIJENI OVAJ APP ID SVOJIM PHOTON REALTIME APP ID-om:
+    const PHOTON_APP_ID = "7587f7e7-b66a-4ab3-a48f-08592cfc81f7"; 
+    // ------------------------------------------------------------------------
+
     const GRID_SIZE = 33;
-    let CELL_SIZE = 20; // Dinamički se računa za ekransku prilagodbu
+    let CELL_SIZE = 20;
 
     const canvas = document.getElementById('board');
     const ctx = canvas.getContext('2d');
@@ -163,12 +166,9 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
 
     let myTurn = false;
     let actorNr = null;
-    let isFrozen = false;
+    let client = null;
 
-    // Matrica polja: 0 = Magla, 'X' = Moj potez, 'O' = Protivnikov potez
     let grid = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(0));
-    
-    // Matrica skrivenih zamki na mojoj strani (lokalno)
     let myTraps = Array(GRID_SIZE).fill(null).map(() => Array(GRID_SIZE).fill(false));
 
     let boosters = {
@@ -181,7 +181,6 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
     let activeBooster = null;
     let hoverPos = null;
 
-    // --- PRILAGODBA VELIČINE CANVAS-A ---
     function resizeCanvas() {
         let maxDim = Math.min(window.innerWidth - 380, window.innerHeight - 80);
         CELL_SIZE = Math.floor(maxDim / GRID_SIZE);
@@ -190,81 +189,6 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
         drawBoard();
     }
     window.addEventListener('resize', resizeCanvas);
-
-    // --- PHOTON KLIJENT LOGIKA ---
-    class GameClient extends Photon.LoadBalancing.LoadBalancingClient {
-        constructor() {
-            super(Photon.ConnectionProtocol.Wss, PHOTON_APP_ID, "1.0");
-        }
-
-        onStateChange(state) {
-            if (state === Photon.LoadBalancing.LoadBalancingClient.State.JoinedLobby) {
-                log("Spojen na lobby. Tražim sobu...");
-                this.joinOrCreateRoom("Brodovi33x33_Soba");
-            }
-        }
-
-        onJoinedRoom(createdRoom) {
-            log("Ušao u sobu: Brodovi33x33_Soba");
-            actorNr = this.myActor().actorNr;
-            if (this.myRoomActorCount() === 2) {
-                statusBar.innerText = "Igrač 2 spojen! Igra počinje.";
-                myTurn = (actorNr === 1); // Prvi igrač igra prvi
-                updateTurnUI();
-            } else {
-                statusBar.innerText = "Čekam drugog igrača...";
-            }
-        }
-
-        onActorJoin(actor) {
-            if (this.myRoomActorCount() === 2) {
-                statusBar.innerText = "Igrač spojen! Vaš je potez.";
-                myTurn = (actorNr === 1);
-                updateTurnUI();
-            }
-        }
-
-        onEvent(code, content, senderActorNr) {
-            if (senderActorNr === actorNr) return; // Zanemari vlastite eho događaje
-
-            if (code === 1) { // Protivnik je poslao napade na naša polja
-                let targets = content.targets;
-                let hitTrap = false;
-
-                targets.forEach(p => {
-                    if (grid[p.r][p.c] === 0) {
-                        grid[p.r][p.c] = 'O'; // Označi protivnikov potez s 'O'
-                    }
-                    if (myTraps[p.r][p.c]) {
-                        hitTrap = true;
-                        myTraps[p.r][p.c] = false; // Zamka iskorištena
-                    }
-                });
-
-                if (hitTrap) {
-                    log("Protivnik je stao na vašu FREEZE ZAMKU!");
-                    client.raiseEvent(2, { frozenActor: senderActorNr }); // Šaljemo obavijest o zamrzavanju
-                }
-
-                myTurn = true;
-                updateTurnUI();
-                drawBoard();
-            } else if (code === 2) { // Primljena obavijest da sam zamrznut
-                if (content.frozenActor === actorNr) {
-                    log("ZAMRZNUTI STE! GUBITE POTEZ.");
-                    myTurn = false;
-                    client.raiseEvent(3, {}); // Javi protivniku da igra ponovno
-                }
-            } else if (code === 3) { // Protivnik je zamrznut, vi dobivate još jedan potez
-                log("Protivnik je zamrznut. Imate DODATNI POTEZ!");
-                myTurn = true;
-                updateTurnUI();
-            }
-        }
-    }
-
-    const client = new GameClient();
-    client.connectToRegionMaster("eu");
 
     function log(msg) {
         let l = document.getElementById('log');
@@ -282,7 +206,6 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
         }
     }
 
-    // --- CRTANJE MREŽE I SIMBOLA ---
     function drawBoard() {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
 
@@ -291,20 +214,18 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
                 let x = c * CELL_SIZE;
                 let y = r * CELL_SIZE;
 
-                // Pozadina podija
                 ctx.fillStyle = (r + c) % 2 === 0 ? '#080d1a' : '#0a1021';
                 ctx.fillRect(x, y, CELL_SIZE, CELL_SIZE);
 
-                // Otkriveni simboli
                 let cellVal = grid[r][c];
-                if (cellVal === 'X') { // Moji pogoci/promašaji
+                if (cellVal === 'X') {
                     ctx.strokeStyle = '#00f0ff';
                     ctx.lineWidth = 2;
                     ctx.beginPath();
                     ctx.moveTo(x + 3, y + 3); ctx.lineTo(x + CELL_SIZE - 3, y + CELL_SIZE - 3);
                     ctx.moveTo(x + CELL_SIZE - 3, y + 3); ctx.lineTo(x + 3, y + CELL_SIZE - 3);
                     ctx.stroke();
-                } else if (cellVal === 'O') { // Protivnikovi pogoci/promašaji
+                } else if (cellVal === 'O') {
                     ctx.strokeStyle = '#ef4444';
                     ctx.lineWidth = 2;
                     ctx.beginPath();
@@ -312,7 +233,6 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
                     ctx.stroke();
                 }
 
-                // Granice polja
                 ctx.strokeStyle = '#141c2e';
                 ctx.lineWidth = 1;
                 ctx.strokeRect(x, y, CELL_SIZE, CELL_SIZE);
@@ -354,20 +274,13 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
         return targets;
     }
 
-    // --- PRONALAZAK REZURSA U MAGLI ---
     function checkLoot() {
         let roll = Math.random() * 100;
-        if (roll < 12) { // 12% B1
-            addBoosterCharge(1, Math.floor(Math.random() * 30) + 10);
-        } else if (roll < 20) { // 8% B2
-            addBoosterCharge(2, Math.floor(Math.random() * 25) + 10);
-        } else if (roll < 24) { // 4% B3
-            addBoosterCharge(3, Math.floor(Math.random() * 20) + 10);
-        } else if (roll < 25.5) { // 1.5% B4
-            addBoosterCharge(4, Math.floor(Math.random() * 15) + 5);
-        }
+        if (roll < 12) addBoosterCharge(1, Math.floor(Math.random() * 30) + 10);
+        else if (roll < 20) addBoosterCharge(2, Math.floor(Math.random() * 25) + 10);
+        else if (roll < 24) addBoosterCharge(3, Math.floor(Math.random() * 20) + 10);
+        else if (roll < 25.5) addBoosterCharge(4, Math.floor(Math.random() * 15) + 5);
 
-        // Pasivno punjenje nasumičnog boostera po potezu (3-13%)
         let passB = Math.floor(Math.random() * 4) + 1;
         addBoosterCharge(passB, Math.floor(Math.random() * 11) + 3);
     }
@@ -383,9 +296,8 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
         updateUI();
     }
 
-    // --- POTEZI I AKCIJE ---
     canvas.addEventListener('click', (e) => {
-        if (!myTurn) return;
+        if (!myTurn || !client) return;
 
         const rect = canvas.getBoundingClientRect();
         const c = Math.floor((e.clientX - rect.left) / CELL_SIZE);
@@ -393,7 +305,7 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
 
         let targets = [];
 
-        if (activeBooster === 2) { // Postavljanje vlastite zamke
+        if (activeBooster === 2) {
             myTraps[r][c] = true;
             boosters[2].count--;
             log(`Zamka postavljena na (${r}, ${c})`);
@@ -412,7 +324,6 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
             targets = [{r, c}];
         }
 
-        // Označi lokalno kao 'X'
         targets.forEach(p => {
             if (p.r >= 0 && p.r < GRID_SIZE && p.c >= 0 && p.c < GRID_SIZE) {
                 if (grid[p.r][p.c] === 0) grid[p.r][p.c] = 'X';
@@ -422,7 +333,6 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
         checkLoot();
         drawBoard();
 
-        // Pošalji događaj napada protivniku
         client.raiseEvent(1, { targets: targets });
 
         myTurn = false;
@@ -460,9 +370,91 @@ https://cdn.jsdelivr.net/npm/photon-javascript-sdk@0.0.3/lib/Photon-Javascript_S
         }
     }
 
-    // Pokretanje prilagodbe i prikaza
-    resizeCanvas();
-    updateUI();
+    // --- POKRETANJE PHOTONA TEK KAD SE SVE UČITA ---
+    window.onload = function() {
+        resizeCanvas();
+        updateUI();
+
+        if (typeof Photon === "undefined") {
+            statusBar.innerText = "Greška: Photon biblioteka nije učitana. Provjerite vezu.";
+            statusBar.style.color = "#ef4444";
+            return;
+        }
+
+        statusBar.innerText = "Spajanje na Photon server...";
+
+        class GameClient extends Photon.LoadBalancing.LoadBalancingClient {
+            constructor() {
+                super(Photon.ConnectionProtocol.Wss, PHOTON_APP_ID, "1.0");
+            }
+
+            onStateChange(state) {
+                if (state === Photon.LoadBalancing.LoadBalancingClient.State.JoinedLobby) {
+                    log("Spojen na lobby. Tražim sobu...");
+                    this.joinOrCreateRoom("Brodovi33x33_Soba");
+                }
+            }
+
+            onJoinedRoom() {
+                log("Ušao u sobu: Brodovi33x33_Soba");
+                actorNr = this.myActor().actorNr;
+                if (this.myRoomActorCount() === 2) {
+                    statusBar.innerText = "Igrač 2 spojen! Igra počinje.";
+                    myTurn = (actorNr === 1);
+                    updateTurnUI();
+                } else {
+                    statusBar.innerText = "Čekam drugog igrača...";
+                }
+            }
+
+            onActorJoin() {
+                if (this.myRoomActorCount() === 2) {
+                    statusBar.innerText = "Igrač spojen! Vaš je potez.";
+                    myTurn = (actorNr === 1);
+                    updateTurnUI();
+                }
+            }
+
+            onEvent(code, content, senderActorNr) {
+                if (senderActorNr === actorNr) return;
+
+                if (code === 1) {
+                    let targets = content.targets;
+                    let hitTrap = false;
+
+                    targets.forEach(p => {
+                        if (grid[p.r][p.c] === 0) grid[p.r][p.c] = 'O';
+                        if (myTraps[p.r][p.c]) {
+                            hitTrap = true;
+                            myTraps[p.r][p.c] = false;
+                        }
+                    });
+
+                    if (hitTrap) {
+                        log("Protivnik je stao na vašu FREEZE ZAMKU!");
+                        client.raiseEvent(2, { frozenActor: senderActorNr });
+                    }
+
+                    myTurn = true;
+                    updateTurnUI();
+                    drawBoard();
+                } else if (code === 2) {
+                    if (content.frozenActor === actorNr) {
+                        log("ZAMRZNUTI STE! GUBITE POTEZ.");
+                        myTurn = false;
+                        client.raiseEvent(3, {});
+                    }
+                } else if (code === 3) {
+                    log("Protivnik je zamrznut. Imate DODATNI POTEZ!");
+                    myTurn = true;
+                    updateTurnUI();
+                }
+            }
+        }
+
+        client = new GameClient();
+        client.connectToRegionMaster("eu");
+    };
 </script>
 </body>
 </html>

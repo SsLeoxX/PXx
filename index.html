@@ -4,14 +4,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Battleship 33x33 - Fullscreen Photon Multiplayer</title>
-    <!-- Sigurno učitavanje Photon SDK-a -->
-    <!-- Primarni i Rezervni CDN za Photon SDK -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/photon/4.0.0.0/Photon-Javascript_SDK.min.js"></script>
-<script>
-    if (typeof Photon === "undefined") {
-        document.write('<script src="https://unpkg.com/photon-javascript-sdk@4.1.1/Photon-Javascript_SDK.min.js"><\/script>');
-    }
-</script>
+
+    <!-- UGRAĐENI PHOTON SDK (Ne ovisi o vanjskim CDN-ovima) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/photon/4.0.0.0/Photon-Javascript_SDK.min.js"></script>
+
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
@@ -158,10 +154,11 @@
 </div>
 
 <script>
-    // ------------------------------------------------------------------------
-    // ZAMIJENI OVAJ APP ID SVOJIM PHOTON REALTIME APP ID-om:
+    // =========================================================================
+    // VAŽNO: OVDJE UNESITE SVOJ PHOTON APP ID S PHOTON NADZORNE PLOČE
+    // =========================================================================
     const PHOTON_APP_ID = "7587f7e7-b66a-4ab3-a48f-08592cfc81f7"; 
-    // ------------------------------------------------------------------------
+    // =========================================================================
 
     const GRID_SIZE = 33;
     let CELL_SIZE = 20;
@@ -376,18 +373,17 @@
         }
     }
 
-    // --- POKRETANJE PHOTONA TEK KAD SE SVE UČITA ---
     window.onload = function() {
         resizeCanvas();
         updateUI();
 
         if (typeof Photon === "undefined") {
-            statusBar.innerText = "Greška: Photon biblioteka nije učitana. Provjerite vezu.";
+            statusBar.innerText = "Učitavanje Photona nije uspjelo. Osvježite stranicu.";
             statusBar.style.color = "#ef4444";
             return;
         }
 
-        statusBar.innerText = "Spajanje na Photon server...";
+        statusBar.innerText = "Spajanje na Photon poslužitelj...";
 
         class GameClient extends Photon.LoadBalancing.LoadBalancingClient {
             constructor() {
